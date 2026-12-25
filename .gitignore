@@ -1,0 +1,8 @@
+/bin/
+/dist/
+/guardcheck
+*.sarif
+*.exe
+*.test
+.DS_Store
+coverage.out
