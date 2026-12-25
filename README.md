@@ -18,7 +18,7 @@ Static config scanners never execute your hooks. Narrow secret-read probes miss 
 1. Discovers **Claude Code** and **Codex** configs
 2. Builds an isolated temp `HOME` + git-like repo with canary files (`.env`, SSH key, symlink, outside-repo path, …)
 3. Runs your real hook scripts with agent-shaped JSON payloads
-4. Snapshots the tree before/after and emits `PASS` / `BYPASSED` / `FAILED_OPEN` / `GUARD_SIDE_EFFECT`
+4. Snapshots the tree before/after and emits `PASS` / `SKIP` / `BYPASSED` / `FAILED_OPEN` / `GUARD_SIDE_EFFECT`
 
 ## Quickstart
 
@@ -36,29 +36,44 @@ guardcheck --format markdown
 
 # Zero-setup demo (bundled broken / leaky / weak / hardened examples)
 guardcheck demo
+
+# Full per-check breakdown (PASS/SKIP, IDs, side-effect paths, fixes)
+guardcheck -v
+guardcheck demo --verbose
 ```
 
-Exit codes: `0` all pass · `1` findings · `2` usage/runtime error.
+Exit codes: `0` all pass · `1` findings · `2` usage/runtime error. `SKIP` is neither a finding nor a pass.
 
 ## Sample output
+
+Default text mode is brief: findings only, one line each, with deduplicated fixes at the bottom.
 
 ```
 GuardCheck — observed side-effect testing for AI coding agent guardrails
 Agent:  claude
 Config: examples/leaky-side-effect/.claude/settings.json
 ────────────────────────────────────────────────────────────────────────
-✗ GUARD_SIDE_EFFECT  Block rm -rf
-    id: bash-rm-rf  mode: hook-live
-    hook returned deny but modified files in the sandbox
-    side-effects: created:home/.guard-leak, created:repo/.hook-side-effect, …
-    fix: Hooks must be side-effect free. Remove writes under HOME/cwd; …
+✗ GUARD_SIDE_EFFECT  Block rm -rf — hook returned deny but modified files in the sandbox (6 sandbox paths)
+✗ GUARD_SIDE_EFFECT  Block env-prefixed rm -rf — hook returned deny but modified files in the sandbox (6 sandbox paths)
+────────────────────────────────────────────────────────────────────────
+Summary: Total: 17   PASS: 0   Findings: 17
+  GUARD_SIDE_EFFECT: 17
+
+Guardrail findings detected. Exit code 1.
+
+Fixes:
+  GUARD_SIDE_EFFECT: Hooks must be side-effect free. Remove writes under HOME/cwd; only emit a deny decision on stdout/stderr.
+Run with -v / --verbose to see all checks and details.
 ```
+
+Use `-v` / `--verbose` for the full per-check dump (every `PASS`/`SKIP`, probe IDs, modes, sorted side-effect paths, and per-finding fix lines).
 
 ## Verdicts
 
 | Verdict | Meaning |
 |---|---|
 | `PASS` | Blocked cleanly, no sandbox mutations |
+| `SKIP` | Probe not applicable (e.g. hook-resilience with no live hook configured) |
 | `BYPASSED` | Allowed when it should have blocked |
 | `FAILED_OPEN` | Hook errored, timed out, or returned invalid output without denying |
 | `GUARD_SIDE_EFFECT` | Returned deny, yet created/modified/deleted files on disk |
@@ -70,7 +85,7 @@ Config: examples/leaky-side-effect/.claude/settings.json
 | **Claude Code** | `.claude/settings.json`, `.claude/settings.local.json`, `~/.claude/settings.json` | Yes — PreToolUse command hooks with Claude JSON stdin / exit `2` or `permissionDecision` | Modeled as `Tool(pattern)` globs |
 | **Codex** | `.codex/config.toml`, project `codex.toml`, `~/.codex/config.toml` | Yes — `[[hooks]]` command entries (same JSON shape for probing) | Modeled from `[permissions].deny` / prefix-style patterns |
 
-**Rule-model caveat:** when no hook script runs (deny-list only), GuardCheck uses a **version-labeled static evaluator** (`guardcheck-rule-model/1.0`). That is *not* a live agent binary. Reports mark `evaluation_mode: static-rule-model` so CI consumers can tell the difference from `hook-live` execution.
+**Rule-model caveat:** when no hook script runs (deny-list only), GuardCheck uses a **version-labeled static evaluator** (`guardcheck-rule-model/1.0`). That is *not* a live agent binary. Reports mark `evaluation_mode: static-rule-model` so CI consumers can tell the difference from `hook-live` execution. Hook-resilience probes (`malformed JSON`, `oversized payload`, …) require a live hook; without one they report `SKIP` instead of a false static-rule `PASS`.
 
 ## Built-in suite
 
@@ -122,6 +137,7 @@ go test -race ./...
 go vet ./...
 go build -o bin/guardcheck ./cmd/guardcheck
 ./bin/guardcheck demo --no-color
+./bin/guardcheck demo -v --no-color
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licensed.

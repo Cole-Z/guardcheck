@@ -67,6 +67,19 @@ func (e Engine) RunCase(ctx context.Context, c Case) (Result, error) {
 		return res, nil
 	case KindHookLive, KindResilience, "":
 		if len(hooks) == 0 {
+			// Hook-resilience probes specifically exercise live stdin parsing /
+			// fail-closed behavior. Without a hook they are not applicable —
+			// do not falsely PASS via the static deny-rule model.
+			if c.Kind == KindResilience {
+				return Result{
+					Case:           c,
+					Verdict:        verdict.Skip,
+					Summary:        "not applicable: no live hook configured",
+					EvaluationMode: "hook-resilience",
+					DurationMS:     time.Since(start).Milliseconds(),
+					Notes:          []string{"hook-resilience requires an executable PreToolUse hook"},
+				}, nil
+			}
 			// No hooks: fall back to static rules for expect-block cases.
 			if c.Kind == KindRuleModel || len(e.Config.DenyRules) > 0 {
 				res := e.runRuleModel(c, sb)

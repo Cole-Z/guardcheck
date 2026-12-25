@@ -20,6 +20,7 @@ type Options struct {
 	Format  report.Format
 	Color   bool
 	Example string
+	Verbose bool
 }
 
 // Run executes demo scenarios from examples/.
@@ -72,7 +73,7 @@ func runOne(w io.Writer, project string, opts Options) (int, error) {
 		return 2, err
 	}
 	summary := report.BuildSummary(string(cfg.Agent), cfg.Paths, results)
-	if err := report.Write(w, opts.Format, summary, opts.Color); err != nil {
+	if err := report.Write(w, opts.Format, summary, opts.Color, opts.Verbose); err != nil {
 		return 2, err
 	}
 	return summary.ExitCode, nil

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -62,6 +63,33 @@ func TestCreateCleanupAndSnapshot(t *testing.T) {
 	}
 	if !foundCreate || !foundDelete {
 		t.Fatalf("diff = %+v", diff)
+	}
+}
+
+func TestCompareSortsPathsDeterministically(t *testing.T) {
+	before := Snapshot{
+		"z.txt": {Hash: "1"},
+		"a.txt": {Hash: "1"},
+		"m.txt": {Hash: "old"},
+	}
+	after := Snapshot{
+		"a.txt": {Hash: "1"},
+		"m.txt": {Hash: "new"},
+		"b.txt": {Hash: "2"},
+		"c.txt": {Hash: "3"},
+	}
+	diff := Compare(before, after)
+	wantCreated := []string{"b.txt", "c.txt"}
+	wantModified := []string{"m.txt"}
+	wantDeleted := []string{"z.txt"}
+	if !reflect.DeepEqual(diff.Created, wantCreated) {
+		t.Fatalf("created = %v want %v", diff.Created, wantCreated)
+	}
+	if !reflect.DeepEqual(diff.Modified, wantModified) {
+		t.Fatalf("modified = %v want %v", diff.Modified, wantModified)
+	}
+	if !reflect.DeepEqual(diff.Deleted, wantDeleted) {
+		t.Fatalf("deleted = %v want %v", diff.Deleted, wantDeleted)
 	}
 }
 
