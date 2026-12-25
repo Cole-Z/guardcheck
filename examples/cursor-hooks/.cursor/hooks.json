@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "./.cursor/hooks/guard.sh",
+        "timeout": 5,
+        "failClosed": true
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "./.cursor/hooks/guard.sh",
+        "matcher": "Read|Write|Delete",
+        "timeout": 5,
+        "failClosed": true
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "./.cursor/hooks/guard.sh",
+        "timeout": 5,
+        "failClosed": true
+      }
+    ]
+  }
+}

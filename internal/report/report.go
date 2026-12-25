@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Cole-Z/guardcheck/internal/config"
 	"github.com/Cole-Z/guardcheck/internal/suite"
 	"github.com/Cole-Z/guardcheck/internal/verdict"
 )
@@ -24,16 +25,21 @@ const (
 
 // Summary aggregates a run.
 type Summary struct {
-	GeneratedAt string         `json:"generated_at"`
-	Agent       string         `json:"agent,omitempty"`
-	ConfigPaths []string       `json:"config_paths,omitempty"`
-	Total       int            `json:"total"`
-	Passed      int            `json:"passed"`
-	Skipped     int            `json:"skipped"`
-	Findings    int            `json:"findings"`
-	ByVerdict   map[string]int `json:"by_verdict"`
-	Results     []suite.Result `json:"results"`
-	ExitCode    int            `json:"exit_code"`
+	GeneratedAt   string                  `json:"generated_at"`
+	Agent         string                  `json:"agent,omitempty"`
+	ConfigPaths   []string                `json:"config_paths,omitempty"`
+	Model         string                  `json:"model,omitempty"`
+	Inventory     []config.InventoryEntry `json:"inventory,omitempty"`
+	BlindSpots    []string                `json:"blind_spots,omitempty"`
+	Total         int                     `json:"total"`
+	Passed        int                     `json:"passed"`
+	Skipped       int                     `json:"skipped"`
+	Findings      int                     `json:"findings"`
+	ByVerdict     map[string]int          `json:"by_verdict"`
+	Results       []suite.Result          `json:"results"`
+	ExitCode      int                     `json:"exit_code"`
+	FailOn        string                  `json:"fail_on,omitempty"`
+	FailOnMatched int                     `json:"fail_on_matched,omitempty"`
 }
 
 // BuildSummary counts verdicts and sets a CI exit code.
@@ -67,6 +73,14 @@ func BuildSummary(agent string, paths []string, results []suite.Result) Summary 
 	return s
 }
 
+// BuildSummaryFromConfig fills model + blind-spot fields from a harness config.
+func BuildSummaryFromConfig(cfg config.Config, results []suite.Result) Summary {
+	s := BuildSummary(string(cfg.Agent), cfg.Paths, results)
+	s.Model = cfg.DisplayModel()
+	s.BlindSpots = append(s.BlindSpots, cfg.Warnings...)
+	return s
+}
+
 // Write emits the summary in the requested format.
 // When verbose is false, text mode prints only findings plus a compact summary.
 func Write(w io.Writer, format Format, s Summary, color bool, verbose bool) error {
@@ -89,13 +103,26 @@ func Write(w io.Writer, format Format, s Summary, color bool, verbose bool) erro
 func writeText(w io.Writer, s Summary, color bool, verbose bool) error {
 	c := palette(color)
 	fmt.Fprintf(w, "%sGuardCheck%s — observed side-effect testing for AI coding agent guardrails\n", c.bold, c.reset)
+	if len(s.Inventory) > 0 {
+		WriteInventoryTable(w, s.Inventory)
+		fmt.Fprintln(w)
+	}
 	if s.Agent != "" {
 		fmt.Fprintf(w, "Agent:  %s\n", s.Agent)
+	}
+	if s.Model != "" && s.Model != "—" {
+		fmt.Fprintf(w, "Model:  %s\n", s.Model)
 	}
 	if len(s.ConfigPaths) > 0 {
 		fmt.Fprintf(w, "Config: %s\n", strings.Join(s.ConfigPaths, ", "))
 	}
 	fmt.Fprintln(w, strings.Repeat("─", 72))
+
+	if s.Total == 0 && len(s.Inventory) > 0 {
+		// inventory-only scan
+		writeBlindSpots(w, s, c)
+		return nil
+	}
 
 	if verbose {
 		writeTextVerbose(w, s, c)
@@ -105,6 +132,7 @@ func writeText(w io.Writer, s Summary, color bool, verbose bool) error {
 
 	fmt.Fprintln(w, strings.Repeat("─", 72))
 	writeTextSummary(w, s, c)
+	writeBlindSpots(w, s, c)
 
 	if s.Findings == 0 {
 		checked := s.Passed + s.Skipped
@@ -119,14 +147,103 @@ func writeText(w io.Writer, s Summary, color bool, verbose bool) error {
 		if !verbose {
 			fmt.Fprintln(w, "Run with -v / --verbose to see all checks and details.")
 		}
+	} else if s.ExitCode == 0 && s.FailOn != "" && s.FailOn != "any" {
+		fmt.Fprintf(w, "\n%sFindings present but --fail-on %s matched 0%s (exit 0).\n",
+			c.yellow, s.FailOn, c.reset)
+		if !verbose {
+			writeFixes(w, s, c)
+			fmt.Fprintln(w, "Run with -v / --verbose to see all checks and details.")
+		}
 	} else {
 		fmt.Fprintf(w, "\n%sGuardrail findings detected.%s Exit code %d.\n", c.red, c.reset, s.ExitCode)
+		if s.FailOn != "" && s.FailOn != "any" {
+			fmt.Fprintf(w, "Fail-on policy: %s (matched %d).\n", s.FailOn, s.FailOnMatched)
+		}
 		if !verbose {
 			writeFixes(w, s, c)
 			fmt.Fprintln(w, "Run with -v / --verbose to see all checks and details.")
 		}
 	}
 	return nil
+}
+
+func writeBlindSpots(w io.Writer, s Summary, c colors) {
+	spots := s.BlindSpots
+	if len(spots) == 0 {
+		for _, e := range s.Inventory {
+			spots = append(spots, e.Warnings...)
+			if e.Guardrails == "UNPROTECTED" {
+				spots = append(spots, e.Harness+": UNPROTECTED (no hooks or static deny rules)")
+			}
+		}
+	}
+	spots = uniquePreserve(spots)
+	if len(spots) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\n%sBlind spots:%s\n", c.yellow, c.reset)
+	for _, b := range spots {
+		fmt.Fprintf(w, "  • %s\n", b)
+	}
+}
+
+func uniquePreserve(in []string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+// WriteInventoryTable prints the Detected Harnesses table.
+func WriteInventoryTable(w io.Writer, entries []config.InventoryEntry) {
+	if len(entries) == 0 {
+		fmt.Fprintln(w, "Detected Harnesses: (none)")
+		return
+	}
+	fmt.Fprintln(w, "Detected Harnesses:")
+	fmt.Fprintf(w, "  %-12s %-8s %-44s %-18s %s\n", "Harness", "Scope", "Config", "Model", "Guardrails")
+	fmt.Fprintf(w, "  %s\n", strings.Repeat("─", 100))
+	for _, e := range entries {
+		cfg := e.Config
+		if len(cfg) > 44 {
+			cfg = "…" + cfg[len(cfg)-43:]
+		}
+		fmt.Fprintf(w, "  %-12s %-8s %-44s %-18s %s\n",
+			e.Harness, e.Scope, cfg, e.Model, e.Guardrails)
+	}
+}
+
+// WriteScan prints inventory-only scan output.
+func WriteScan(w io.Writer, entries []config.InventoryEntry, color bool) {
+	c := palette(color)
+	fmt.Fprintf(w, "%sGuardCheck scan%s — harness & model inventory\n", c.bold, c.reset)
+	WriteInventoryTable(w, entries)
+	var spots []string
+	for _, e := range entries {
+		spots = append(spots, e.Warnings...)
+		if e.Guardrails == "UNPROTECTED" {
+			spots = append(spots, e.Harness+": UNPROTECTED (no hooks or static deny rules)")
+		}
+	}
+	spots = uniquePreserve(spots)
+	if len(spots) == 0 {
+		fmt.Fprintln(w, "\nNo blind-spot warnings.")
+		return
+	}
+	fmt.Fprintf(w, "\n%sBlind spots:%s\n", c.yellow, c.reset)
+	for _, b := range spots {
+		fmt.Fprintf(w, "  • %s\n", b)
+	}
 }
 
 func writeTextCompact(w io.Writer, s Summary, c colors) {

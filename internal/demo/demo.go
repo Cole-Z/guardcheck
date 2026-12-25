@@ -72,7 +72,7 @@ func runOne(w io.Writer, project string, opts Options) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	summary := report.BuildSummary(string(cfg.Agent), cfg.Paths, results)
+	summary := report.BuildSummaryFromConfig(cfg, results)
 	if err := report.Write(w, opts.Format, summary, opts.Color, opts.Verbose); err != nil {
 		return 2, err
 	}
