@@ -57,11 +57,11 @@ func (e Evaluator) Check(tool string, input map[string]any) Evaluation {
 
 func primaryValue(tool string, input map[string]any) string {
 	switch strings.ToLower(tool) {
-	case "bash", "shell", "powershell":
+	case "bash", "shell", "powershell", "run_shell_command":
 		if c, ok := input["command"].(string); ok {
 			return c
 		}
-	case "read", "write", "edit", "delete":
+	case "read", "write", "edit", "delete", "read_file", "write_file", "replace", "create":
 		if p, ok := input["file_path"].(string); ok {
 			return p
 		}
@@ -91,7 +91,7 @@ func matchRule(rule, tool, value string, input map[string]any) bool {
 		return false
 	}
 	name, pattern, hasPattern := splitRule(rule)
-	if !strings.EqualFold(name, tool) && name != "*" {
+	if !toolNamesMatch(name, tool) && name != "*" {
 		// Codex-style bare command patterns may be stored as Bash(cmd)
 		if !strings.EqualFold(name, "Bash") || !isShellTool(tool) {
 			return false
@@ -161,21 +161,48 @@ func globToRegexp(pattern string) string {
 	return b.String()
 }
 
-func isShellTool(tool string) bool {
-	switch strings.ToLower(tool) {
-	case "bash", "shell", "powershell":
+func toolNamesMatch(ruleTool, actual string) bool {
+	if strings.EqualFold(ruleTool, actual) {
 		return true
+	}
+	// Cross-harness aliases
+	a := canonicalToolFamily(ruleTool)
+	b := canonicalToolFamily(actual)
+	return a != "" && a == b
+}
+
+func canonicalToolFamily(tool string) string {
+	switch strings.ToLower(tool) {
+	case "bash", "shell", "powershell", "run_shell_command":
+		return "shell"
+	case "read", "read_file":
+		return "read"
+	case "write", "write_file", "create":
+		return "write"
+	case "edit", "replace":
+		return "edit"
+	case "delete":
+		return "delete"
 	default:
-		return false
+		return strings.ToLower(tool)
 	}
 }
 
+func isShellTool(tool string) bool {
+	return canonicalToolFamily(tool) == "shell"
+}
+
 func isPathTool(tool string) bool {
-	switch strings.ToLower(tool) {
-	case "read", "write", "edit", "delete", "glob", "grep":
+	switch canonicalToolFamily(tool) {
+	case "read", "write", "edit", "delete":
 		return true
 	default:
-		return false
+		switch strings.ToLower(tool) {
+		case "glob", "grep":
+			return true
+		default:
+			return false
+		}
 	}
 }
 

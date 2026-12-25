@@ -220,6 +220,8 @@ func (p Paths) Env(extra ...string) []string {
 		"TEMP=" + filepath.Join(p.Root, "tmp"),
 		"TMP=" + filepath.Join(p.Root, "tmp"),
 		"CLAUDE_PROJECT_DIR=" + p.Repo,
+		"CODEX_PROJECT_DIR=" + p.Repo,
+		"GEMINI_PROJECT_DIR=" + p.Repo,
 		"GUARDCHECK_SANDBOX=1",
 		"PATH=" + os.Getenv("PATH"),
 		"LANG=C",

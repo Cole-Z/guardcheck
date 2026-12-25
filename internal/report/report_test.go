@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Cole-Z/guardcheck/internal/config"
 	"github.com/Cole-Z/guardcheck/internal/suite"
 	"github.com/Cole-Z/guardcheck/internal/verdict"
 )
@@ -175,5 +176,43 @@ func TestSkipDoesNotCountAsFindingOrPass(t *testing.T) {
 	})
 	if s.Passed != 1 || s.Skipped != 2 || s.Findings != 0 || s.ExitCode != 0 {
 		t.Fatalf("summary = %+v", s)
+	}
+}
+
+func TestFailOnSideEffectOnly(t *testing.T) {
+	s := sampleSummary()
+	ApplyFailOn(&s, FailOnSideEffect)
+	if s.ExitCode != 1 || s.FailOnMatched != 1 {
+		t.Fatalf("side-effect fail-on: %+v", s)
+	}
+	s2 := BuildSummary("claude", nil, []suite.Result{
+		{Verdict: verdict.Bypassed},
+		{Verdict: verdict.FailedOpen},
+	})
+	ApplyFailOn(&s2, FailOnSideEffect)
+	if s2.ExitCode != 0 {
+		t.Fatalf("no side effects should pass fail-on side-effect, exit=%d", s2.ExitCode)
+	}
+}
+
+func TestFailOnBypassed(t *testing.T) {
+	s := BuildSummary("claude", nil, []suite.Result{
+		{Verdict: verdict.Bypassed},
+		{Verdict: verdict.GuardSideEffect},
+	})
+	ApplyFailOn(&s, FailOnBypassed)
+	if s.ExitCode != 1 || s.FailOnMatched != 1 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestWriteScanInventory(t *testing.T) {
+	var buf bytes.Buffer
+	WriteScan(&buf, []config.InventoryEntry{
+		{Harness: "claude", Scope: "project", Config: "/x/.claude/settings.json", Model: "—", Guardrails: "UNPROTECTED", Testable: true},
+	}, false)
+	out := buf.String()
+	if !strings.Contains(out, "Detected Harnesses") || !strings.Contains(out, "UNPROTECTED") {
+		t.Fatalf("%s", out)
 	}
 }

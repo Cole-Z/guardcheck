@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "./.github/hooks/guard.sh",
+        "matcher": "bash|edit|create",
+        "cwd": ".",
+        "timeoutSec": 10
+      }
+    ]
+  }
+}

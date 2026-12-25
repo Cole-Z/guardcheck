@@ -1,0 +1,25 @@
+{
+  "model": {
+    "name": "gemini-2.5-pro"
+  },
+  "tools": {
+    "exclude": [
+      "run_shell_command(rm -rf)",
+      "read_file(.env*)"
+    ]
+  },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command|read_file|write_file|replace",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${GEMINI_PROJECT_DIR}/.gemini/hooks/guard.sh",
+            "timeout": 5000
+          }
+        ]
+      }
+    ]
+  }
+}

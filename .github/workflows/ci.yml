@@ -27,7 +27,14 @@ jobs:
       - name: Demo smoke
         run: |
           ./bin/guardcheck demo --example hardened --no-color
+          ./bin/guardcheck scan --project ./examples/cursor-hooks --no-color
           ./bin/guardcheck --project ./examples/hardened --format json --no-color >/tmp/gc.json
           ./bin/guardcheck --project ./examples/hardened --format sarif --no-color >/tmp/gc.sarif
           ./bin/guardcheck --project ./examples/hardened --format markdown --no-color >/tmp/gc.md
+          ./bin/guardcheck --agent cursor --project ./examples/cursor-hooks --no-color >/tmp/gc-cursor.txt
+          ./bin/guardcheck --agent gemini --project ./examples/gemini-settings --fail-on side-effect --no-color >/tmp/gc-gemini.txt
+          ./bin/guardcheck --agent copilot --project ./examples/copilot-hooks --no-color >/tmp/gc-copilot.txt
+          ./bin/guardcheck --agent opencode --project ./examples/opencode-weak --fail-on side-effect --no-color >/tmp/gc-opencode.txt
+          ./bin/guardcheck --probes examples/custom-probes.json --project ./examples/hardened --builtin=false --no-color
+          ./bin/guardcheck --fail-on side-effect --project ./examples/weak-deny --no-color
           python3 -c 'import json; json.load(open("/tmp/gc.json")); json.load(open("/tmp/gc.sarif"))'

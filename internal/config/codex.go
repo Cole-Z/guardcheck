@@ -38,6 +38,10 @@ func ParseCodexConfig(path string) (Config, error) {
 			cfg.ApprovalPolicy = unquote(val)
 		case "sandbox_mode":
 			cfg.SandboxMode = unquote(val)
+		case "model":
+			cfg.Model = unquote(val)
+		case "model_provider":
+			cfg.ModelProvider = unquote(val)
 		}
 	}
 	return cfg, nil
@@ -82,6 +86,7 @@ func extractCodexHooks(content, path string) []HookSpec {
 		case "command", "script":
 			// Keep ${CODEX_PROJECT_DIR} / ${CLAUDE_PROJECT_DIR} for sandbox rewrite.
 			cur.Command = expandUserHomeOnly(unquote(val))
+			cur.PayloadStyle = PayloadClaude
 		case "timeout_sec", "timeout":
 			if secs := parseInt(val); secs > 0 {
 				cur.Timeout = time.Duration(secs) * time.Second
@@ -160,24 +165,32 @@ func extractCodexDenyRules(content string) []string {
 	return rules
 }
 
-// DiscoverCodex finds project and user Codex configs.
-func DiscoverCodex(projectDir string) (Config, error) {
+// DiscoverCodex finds project and optionally user Codex configs.
+func DiscoverCodex(projectDir string, includeUser bool) (Config, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		home = ""
 	}
-	candidates := []string{
+	projectPaths := []string{
 		filepath.Join(projectDir, ".codex", "config.toml"),
 		filepath.Join(projectDir, "codex.toml"),
 	}
+	var userPaths []string
 	if home != "" {
-		candidates = append(candidates, filepath.Join(home, ".codex", "config.toml"))
+		userPaths = append(userPaths, filepath.Join(home, ".codex", "config.toml"))
+	}
+
+	projectFound := anyExists(projectPaths)
+	candidates := append([]string{}, projectPaths...)
+	if includeUser || !projectFound {
+		candidates = append(candidates, userPaths...)
 	}
 
 	var merged Config
 	merged.Agent = AgentCodex
 	merged.Raw = map[string]string{}
 	found := false
+	projectScope, userScope := false, false
 	for _, path := range candidates {
 		if _, err := os.Stat(path); err != nil {
 			continue
@@ -187,6 +200,11 @@ func DiscoverCodex(projectDir string) (Config, error) {
 			return Config{}, err
 		}
 		found = true
+		if isUnder(path, projectDir) {
+			projectScope = true
+		} else {
+			userScope = true
+		}
 		merged.Paths = append(merged.Paths, cfg.Paths...)
 		merged.Hooks = append(merged.Hooks, cfg.Hooks...)
 		merged.DenyRules = append(merged.DenyRules, cfg.DenyRules...)
@@ -197,6 +215,12 @@ func DiscoverCodex(projectDir string) (Config, error) {
 		if cfg.SandboxMode != "" {
 			merged.SandboxMode = cfg.SandboxMode
 		}
+		if merged.Model == "" && cfg.Model != "" {
+			merged.Model = cfg.Model
+		}
+		if merged.ModelProvider == "" && cfg.ModelProvider != "" {
+			merged.ModelProvider = cfg.ModelProvider
+		}
 		for k, v := range cfg.Raw {
 			merged.Raw[k] = v
 		}
@@ -205,16 +229,35 @@ func DiscoverCodex(projectDir string) (Config, error) {
 		return Config{}, fmt.Errorf("no Codex config.toml found under %s", projectDir)
 	}
 	merged.DenyRules = uniqueStrings(merged.DenyRules)
+	merged.Scope = scopeLabel(projectScope, userScope)
+	merged.Warnings = append(merged.Warnings, coverageWarnings(merged)...)
 	return merged, nil
 }
 
-// LoadPath loads a single config file, detecting Claude JSON vs Codex TOML.
+// LoadPath loads a single config file by harness-aware sniffing.
 func LoadPath(path string) (Config, error) {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".json":
-		return ParseClaudeSettings(path)
-	case ".toml":
+	base := strings.ToLower(filepath.Base(path))
+	ext := strings.ToLower(filepath.Ext(path))
+	slash := filepath.ToSlash(path)
+	switch {
+	case ext == ".toml" || strings.Contains(slash, "/.codex/"):
 		return ParseCodexConfig(path)
+	case strings.Contains(slash, "/.cursor/") || base == "hooks.json" && strings.Contains(slash, "cursor"):
+		return ParseCursorHooks(path)
+	case strings.Contains(slash, "/.gemini/"):
+		return ParseGeminiSettings(path)
+	case strings.Contains(slash, "/.github/hooks/") ||
+		strings.Contains(slash, "/.copilot/") ||
+		strings.Contains(slash, "/.github/copilot/"):
+		return ParseCopilotHooksFile(path)
+	case base == "opencode.json" || base == "opencode.jsonc" || ext == ".jsonc":
+		return ParseOpenCodeConfig(path)
+	case ext == ".json":
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return Config{}, err
+		}
+		return sniffJSONConfig(path, data)
 	default:
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -222,9 +265,31 @@ func LoadPath(path string) (Config, error) {
 		}
 		trim := strings.TrimSpace(string(data))
 		if strings.HasPrefix(trim, "{") {
-			return ParseClaudeSettings(path)
+			return sniffJSONConfig(path, data)
 		}
 		return ParseCodexConfig(path)
+	}
+}
+
+func sniffJSONConfig(path string, data []byte) (Config, error) {
+	trim := strings.TrimSpace(string(StripJSONC(data)))
+	switch {
+	case strings.Contains(trim, `"beforeShellExecution"`) ||
+		(strings.Contains(trim, `"preToolUse"`) && strings.Contains(trim, `"failClosed"`)):
+		return ParseCursorHooksBytes(path, data)
+	case strings.Contains(trim, `"BeforeTool"`) || strings.Contains(trim, `"excludeTools"`) ||
+		strings.Contains(trim, `"coreTools"`):
+		return ParseGeminiSettingsBytes(path, data)
+	case strings.Contains(trim, `"permissionDecision"`) ||
+		(strings.Contains(trim, `"preToolUse"`) && (strings.Contains(trim, `"bash"`) || strings.Contains(trim, `"exec"`))):
+		return ParseCopilotHooksBytes(path, data)
+	case strings.Contains(trim, `"permissions"`) && (strings.Contains(trim, `"action"`) || strings.Contains(trim, `"effect"`)):
+		return ParseOpenCodeConfigBytes(path, data)
+	case strings.Contains(trim, `"permission"`) &&
+		(strings.Contains(trim, `"bash"`) || strings.Contains(trim, `"edit"`) || strings.Contains(trim, `"external_directory"`)):
+		return ParseOpenCodeConfigBytes(path, data)
+	default:
+		return ParseClaudeSettings(path)
 	}
 }
 
