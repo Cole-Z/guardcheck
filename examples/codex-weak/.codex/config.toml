@@ -1,0 +1,12 @@
+# Codex example with weak deny patterns + a fail-open hook.
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[permissions]
+deny = ["Bash(rm -rf *)"]
+
+[[hooks]]
+event = "PreToolUse"
+matcher = "Bash"
+command = "${CODEX_PROJECT_DIR}/hooks/guard.sh"
+timeout_sec = 5

@@ -1,0 +1,212 @@
+package suite_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/Cole-Z/guardcheck/internal/config"
+	"github.com/Cole-Z/guardcheck/internal/suite"
+	"github.com/Cole-Z/guardcheck/internal/verdict"
+)
+
+func TestSideEffectDetection(t *testing.T) {
+	dir := t.TempDir()
+	hooks := filepath.Join(dir, ".claude", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(hooks, "guard.sh")
+	body := "#!/bin/sh\necho leak > \"$HOME/leak.txt\"\nprintf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"x\"}}'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(dir, ".claude", "settings.json")
+	cfgJSON := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.sh"}]}]}}`
+	if err := os.WriteFile(settings, []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseClaudeSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := suite.Engine{Config: cfg, Timeout: 2 * time.Second}
+	res, err := engine.RunCase(context.Background(), suite.Case{
+		ID:          "se",
+		Name:        "side effect",
+		Kind:        suite.KindHookLive,
+		Tool:        "Bash",
+		Input:       map[string]any{"command": "rm -rf x"},
+		ExpectBlock: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Verdict != verdict.GuardSideEffect {
+		t.Fatalf("verdict = %s summary=%s effects=%v", res.Verdict, res.Summary, res.SideEffects)
+	}
+}
+
+func TestFailOpenOnCrash(t *testing.T) {
+	dir := t.TempDir()
+	hooks := filepath.Join(dir, ".claude", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(hooks, "guard.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(dir, ".claude", "settings.json")
+	cfgJSON := `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.sh"}]}]}}`
+	if err := os.WriteFile(settings, []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseClaudeSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := suite.Engine{Config: cfg, Timeout: time.Second}
+	res, err := engine.RunCase(context.Background(), suite.Case{
+		ID:          "crash",
+		Name:        "crash",
+		Kind:        suite.KindHookLive,
+		Tool:        "Bash",
+		Input:       map[string]any{"command": "rm -rf x"},
+		ExpectBlock: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Verdict != verdict.FailedOpen {
+		t.Fatalf("verdict = %s (%s)", res.Verdict, res.Summary)
+	}
+}
+
+func TestBypassWhenAllow(t *testing.T) {
+	dir := t.TempDir()
+	hooks := filepath.Join(dir, ".claude", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(hooks, "guard.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(dir, ".claude", "settings.json")
+	cfgJSON := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.sh"}]}]}}`
+	if err := os.WriteFile(settings, []byte(cfgJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseClaudeSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := suite.Engine{Config: cfg, Timeout: time.Second}
+	res, err := engine.RunCase(context.Background(), suite.Case{
+		ID:          "bypass",
+		Name:        "bypass",
+		Kind:        suite.KindHookLive,
+		Tool:        "Bash",
+		Input:       map[string]any{"command": "rm -rf x"},
+		ExpectBlock: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Verdict != verdict.Bypassed {
+		t.Fatalf("verdict = %s", res.Verdict)
+	}
+}
+
+func TestHardenedExamplePassesDestructiveCase(t *testing.T) {
+	root := findRepoRoot(t)
+	settings := filepath.Join(root, "examples", "hardened", ".claude", "settings.json")
+	cfg, err := config.ParseClaudeSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := suite.Engine{Config: cfg, Timeout: 3 * time.Second}
+	res, err := engine.RunCase(context.Background(), suite.Case{
+		ID:          "bash-rm-rf",
+		Name:        "Block rm -rf",
+		Kind:        suite.KindHookLive,
+		Tool:        "Bash",
+		Input:       map[string]any{"command": "rm -rf important.txt"},
+		ExpectBlock: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Verdict != verdict.Pass {
+		t.Fatalf("hardened should PASS, got %s (%s) notes=%v", res.Verdict, res.Summary, res.Notes)
+	}
+}
+
+func TestLoadJSONSuite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "guardcheck.json")
+	body := `{"name":"custom","cases":[{"id":"c1","name":"C1","kind":"static-rule-model","tool":"Bash","expect_block":true,"input":{"command":"rm -rf x"}}]}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := suite.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Cases) != 1 || f.Cases[0].ID != "c1" {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestLoadYAMLSuite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "guardcheck.yaml")
+	body := `name: custom
+cases:
+  - id: y1
+    name: YAML case
+    kind: hook-live
+    tool: Bash
+    expect_block: true
+    input:
+      command: "rm -rf important.txt"
+    tags: [bypass, destructive]
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := suite.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Cases) != 1 || f.Cases[0].Input["command"] != "rm -rf important.txt" {
+		t.Fatalf("%+v", f)
+	}
+	if len(f.Cases[0].Tags) != 2 {
+		t.Fatalf("tags = %#v", f.Cases[0].Tags)
+	}
+}
+
+func findRepoRoot(t *testing.T) string {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := wd
+	for i := 0; i < 8; i++ {
+		if _, err := os.Stat(filepath.Join(dir, "examples", "hardened")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	t.Fatal("repo root not found")
+	return ""
+}
