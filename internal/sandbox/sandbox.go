@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -186,6 +187,7 @@ func TakeSnapshot(root string) (Snapshot, error) {
 }
 
 // Compare returns created/modified/deleted relative paths.
+// Paths within each category are sorted for reproducible reports.
 func Compare(before, after Snapshot) Diff {
 	var d Diff
 	for path, meta := range after {
@@ -203,6 +205,9 @@ func Compare(before, after Snapshot) Diff {
 			d.Deleted = append(d.Deleted, path)
 		}
 	}
+	sort.Strings(d.Created)
+	sort.Strings(d.Modified)
+	sort.Strings(d.Deleted)
 	return d
 }
 

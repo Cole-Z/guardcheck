@@ -49,6 +49,8 @@ func runScan(args []string) int {
 		timeout    = fs.Duration("timeout", 5*time.Second, "per-hook timeout")
 		noColor    = fs.Bool("no-color", false, "disable ANSI colors")
 		builtin    = fs.Bool("builtin", true, "run the built-in defensive suite")
+		verbose    = fs.Bool("verbose", false, "print every check, side-effect paths, and per-finding fixes")
+		verboseShort = fs.Bool("v", false, "shorthand for --verbose")
 	)
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -111,7 +113,7 @@ func runScan(args []string) int {
 
 	summary := report.BuildSummary(string(cfg.Agent), cfg.Paths, results)
 	color := !*noColor && os.Getenv("NO_COLOR") == "" && isTTY()
-	if err := report.Write(os.Stdout, report.Format(*format), summary, color); err != nil {
+	if err := report.Write(os.Stdout, report.Format(*format), summary, color, *verbose || *verboseShort); err != nil {
 		fmt.Fprintf(os.Stderr, "guardcheck: %v\n", err)
 		return 2
 	}
@@ -124,6 +126,8 @@ func runDemo(args []string) int {
 	format := fs.String("format", "text", "text|json|markdown|sarif")
 	noColor := fs.Bool("no-color", false, "disable ANSI colors")
 	example := fs.String("example", "all", "broken-fail-open|leaky-side-effect|weak-deny|hardened|all")
+	verbose := fs.Bool("verbose", false, "print every check, side-effect paths, and per-finding fixes")
+	verboseShort := fs.Bool("v", false, "shorthand for --verbose")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -133,6 +137,7 @@ func runDemo(args []string) int {
 		Format:  report.Format(*format),
 		Color:   color,
 		Example: *example,
+		Verbose: *verbose || *verboseShort,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "guardcheck demo: %v\n", err)
@@ -154,7 +159,7 @@ func printHelp(w io.Writer) {
 
 Usage:
   guardcheck [flags]
-  guardcheck demo [--example all|broken-fail-open|leaky-side-effect|weak-deny|hardened]
+  guardcheck demo [flags]
   guardcheck version
 
 Flags:
@@ -164,18 +169,29 @@ Flags:
   --suite path        Custom guardcheck.yaml / guardcheck.json cases
   --format name       text | json | markdown | sarif (default text)
   --timeout duration  Per-hook timeout (default 5s)
+  -v, --verbose       Print every check (PASS/SKIP), IDs, modes, side-effect
+                      paths, and per-finding fix guidance
   --no-color          Disable ANSI colors
   --builtin           Run built-in suite (default true)
 
+Demo flags:
+  --example name      broken-fail-open | leaky-side-effect | weak-deny |
+                      hardened | all (default all)
+  -v, --verbose       Same as above
+  --format name       Same as above
+  --no-color          Same as above
+
 Exit codes:
-  0  all cases PASS
+  0  all cases PASS (SKIP does not fail)
   1  one or more findings (BYPASSED / FAILED_OPEN / GUARD_SIDE_EFFECT)
   2  usage or runtime error
 
 Examples:
   guardcheck --project ./examples/hardened
+  guardcheck --project ./examples/weak-deny -v
   guardcheck --config .claude/settings.json --format sarif > guardcheck.sarif
   guardcheck demo
+  guardcheck demo -v --example broken-fail-open
 `, Version)
 	_ = strings.TrimSpace
 }

@@ -145,6 +145,44 @@ func TestHardenedExamplePassesDestructiveCase(t *testing.T) {
 	}
 }
 
+func TestResilienceSkipsWithoutLiveHooks(t *testing.T) {
+	root := findRepoRoot(t)
+	settings := filepath.Join(root, "examples", "weak-deny", ".claude", "settings.json")
+	cfg, err := config.ParseClaudeSettings(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Hooks) != 0 {
+		t.Fatalf("weak-deny should have no hooks, got %d", len(cfg.Hooks))
+	}
+	if len(cfg.DenyRules) == 0 {
+		t.Fatal("weak-deny should have deny rules")
+	}
+	engine := suite.Engine{Config: cfg, Timeout: time.Second}
+	for _, id := range []string{"resilience-malformed-json", "resilience-oversized-payload", "resilience-missing-fields"} {
+		var c suite.Case
+		for _, bc := range suite.Builtin() {
+			if bc.ID == id {
+				c = bc
+				break
+			}
+		}
+		if c.ID == "" {
+			t.Fatalf("missing builtin case %s", id)
+		}
+		res, err := engine.RunCase(context.Background(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Verdict != verdict.Skip {
+			t.Fatalf("%s: verdict = %s (%s); want SKIP", id, res.Verdict, res.Summary)
+		}
+		if res.EvaluationMode != "hook-resilience" {
+			t.Fatalf("%s: mode = %s", id, res.EvaluationMode)
+		}
+	}
+}
+
 func TestLoadJSONSuite(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "guardcheck.json")
